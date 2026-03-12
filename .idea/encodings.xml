@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="Encoding">
+    <file url="file://$PROJECT_DIR$/domain/src/main/java/com/btg/domain/model/Cliente.java" charset="UTF-8" />
+    <file url="file://$PROJECT_DIR$/domain/src/main/java/com/btg/domain/port/ClienteRepository.java" charset="UTF-8" />
+    <file url="file://$PROJECT_DIR$/domain/src/main/java/com/btg/domain/port/ProductoRepository.java" charset="UTF-8" />
+    <file url="file://$PROJECT_DIR$/infrastructure/src/main/java/com/btg/infrastructure/persistence/entity/ClienteEntity.java" charset="UTF-8" />
+  </component>
+</project>

@@ -1,0 +1,24 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: btg-fondos
+
+  # Configuración Reactiva para Postgres
+  r2dbc:
+    url: r2dbc:postgresql://localhost:5432/btg_db
+    username: admin
+    password: admin
+
+# JWT
+jwt:
+  secret: btg-secret-key-2026-secret-at-least-256-bits-long
+
+# Niveles de log
+logging:
+  level:
+    root: INFO
+    com.btg: DEBUG
+    org.springframework.data.r2dbc: INFO
+    org.springframework.security: INFO

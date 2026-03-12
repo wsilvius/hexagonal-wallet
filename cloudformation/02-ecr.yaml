@@ -1,0 +1,83 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  BTG Fondos – Stack 2/5: ECR Repository.
+  Almacena las imágenes Docker de la aplicación.
+  Habilita escaneo automático de vulnerabilidades al hacer push
+  y une una política de ciclo de vida para controlar el almacenamiento.
+
+# ──────────────────────────────────────────────────────────────────────────────
+Parameters:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+    Description: Entorno de despliegue
+
+# ──────────────────────────────────────────────────────────────────────────────
+Resources:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  EcrRepository:
+    Type: AWS::ECR::Repository
+    # Retener el repo si el stack se elimina (las imágenes son valiosas)
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: !Sub btg-fondos/${Environment}
+      # Escaneo automático en cada push (detecta CVEs en la imagen)
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: MUTABLE
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Mantener las últimas 10 imágenes con tag v*",
+                "selection": {
+                  "tagStatus": "tagged",
+                  "tagPrefixList": ["v"],
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 10
+                },
+                "action": { "type": "expire" }
+              },
+              {
+                "rulePriority": 2,
+                "description": "Eliminar imágenes sin tag después de 7 días",
+                "selection": {
+                  "tagStatus": "untagged",
+                  "countType": "sinceImagePushed",
+                  "countUnit": "days",
+                  "countNumber": 7
+                },
+                "action": { "type": "expire" }
+              }
+            ]
+          }
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Application
+          Value: btg-fondos
+
+# ──────────────────────────────────────────────────────────────────────────────
+Outputs:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  EcrRepositoryUri:
+    Description: URI completo del repositorio ECR (usar en docker push y en el Task Definition)
+    Value: !GetAtt EcrRepository.RepositoryUri
+    Export:
+      Name: !Sub btg-fondos-EcrRepositoryUri-${Environment}
+
+  EcrRepositoryArn:
+    Description: ARN del repositorio ECR
+    Value: !GetAtt EcrRepository.Arn
+    Export:
+      Name: !Sub btg-fondos-EcrRepositoryArn-${Environment}

@@ -1,0 +1,6 @@
+dependencies {
+    implementation project(':domain') // Aplicación depende de Dominio
+}
+
+bootJar { enabled = false }
+jar { enabled = true }

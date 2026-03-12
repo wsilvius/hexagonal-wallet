@@ -1,0 +1,12 @@
+dependencies {
+    // Lombok: Necesario para que @Getter, @Builder, etc. funcionen
+    //compileOnly 'org.projectlombok:lombok:1.18.30'
+    //annotationProcessor 'org.projectlombok:lombok:1.18.30'
+
+    // Project Reactor: Necesario para usar Mono y Flux en el Dominio/Puertos
+    //implementation 'io.projectreactor:reactor-core'
+}
+
+// Evita que este módulo intente generar un ejecutable de Spring Boot
+bootJar { enabled = false }
+jar { enabled = true }

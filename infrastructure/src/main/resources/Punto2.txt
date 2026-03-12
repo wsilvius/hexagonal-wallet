@@ -1,0 +1,59 @@
+
+
+Tablas SQL
+
+Cliente
+idCliente (pk), nombre, apellido, ciudad
+
+Sucursal
+idSucursal (pk), nombre, ciudad
+
+Producto
+idProducto (pk), nombre, tipo
+
+Inscripcion
+idProducto (fk Producto.idProducto), idCliente (fk Cliente.idCliente) : ambos campos son (pk)
+
+Disponibilidad
+idSucursal (fk Sucursal.idSucursal), idProducto (fk Producto.idProducto) : ambos campos son (pk)
+
+Visitan
+idSucursal (fk Sucursal.idSucursal), idCliente (fk Cliente.idCliente) : ambos campos son (pk), fechaVisita
+
+
+
+Consulta solicitada:
+Obtener los nombres de los clientes que tienen inscrito algún producto disponible 
+solo en las sucursales que visitan.
+
+
+
+Respuesta Punto 2
+
+Consulta:
+SELECT DISTINCT cl.nombre, cl.apellido
+FROM cliente cl
+WHERE EXISTS (
+    SELECT 1
+    FROM inscripcion ip
+    WHERE ip.idCliente = cl.idCliente
+    AND EXISTS (
+        SELECT 1 FROM disponibilidad ds
+        WHERE ds.idProducto = ip.idProducto
+    )
+    AND NOT EXISTS (
+        SELECT 1
+        FROM disponibilidad ds
+        WHERE ds.idProducto = ip.idProducto
+        AND ds.idSucursal NOT IN (
+            SELECT vs.idSucursal
+            FROM visitan vs
+            WHERE vs.idCliente = cl.idCliente
+        )
+    )
+);
+
+
+
+
+

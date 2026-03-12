@@ -1,0 +1,309 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  BTG Fondos – Stack 5/5: ECS Fargate + ALB.
+  Despliega la aplicación Spring Boot WebFlux como contenedor serverless.
+  Incluye: CloudWatch Log Group, roles IAM, clúster ECS, Application Load
+  Balancer y el servicio ECS con inyección segura de secretos.
+  Requiere los Stacks 1, 2, 3 y 4 desplegados.
+
+# ──────────────────────────────────────────────────────────────────────────────
+Parameters:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+    Description: Entorno de despliegue
+
+  ImageTag:
+    Type: String
+    Default: latest
+    Description: >
+      Tag de la imagen Docker en ECR.
+      Usar tags inmutables en producción (ej. v1.2.3) en lugar de "latest".
+
+  TaskCpu:
+    Type: String
+    Default: '512'
+    AllowedValues: ['256', '512', '1024', '2048']
+    Description: Unidades de CPU para la tarea ECS (1 vCPU = 1024)
+
+  TaskMemory:
+    Type: String
+    Default: '1024'
+    AllowedValues: ['512', '1024', '2048', '4096']
+    Description: Memoria en MB para la tarea ECS
+
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 10
+    Description: Número de réplicas (tareas) deseadas del servicio ECS
+
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [7, 14, 30, 60, 90, 180, 365]
+    Description: Días de retención de logs en CloudWatch
+
+# ──────────────────────────────────────────────────────────────────────────────
+Resources:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  # ── CloudWatch Log Group ────────────────────────────────────────────────────
+
+  AppLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/btg-fondos-${Environment}
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ── IAM: Task Execution Role ────────────────────────────────────────────────
+  # ECS usa este rol para: pull de ECR, escribir logs y leer Secrets Manager
+
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub btg-fondos-task-exec-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      # Política AWS gestionada: pull ECR + escribir CloudWatch
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: SecretsManagerReadAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - Fn::ImportValue: !Sub btg-fondos-DbPasswordSecretArn-${Environment}
+                  - Fn::ImportValue: !Sub btg-fondos-JwtSecretArn-${Environment}
+
+  # ── IAM: Task Role ───────────────────────────────────────────────────────────
+  # Permisos que tiene la APLICACIÓN durante su ejecución.
+  # Añadir aquí recursos de S3, SQS, SNS, etc. si fueran necesarios.
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub btg-fondos-task-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+
+  # ── ECS Cluster ─────────────────────────────────────────────────────────────
+
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub btg-fondos-cluster-${Environment}
+      CapacityProviders:
+        - FARGATE
+        - FARGATE_SPOT
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: FARGATE
+          Weight: 1
+      # Container Insights: métricas detalladas de CPU/memoria por tarea
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ── Application Load Balancer ───────────────────────────────────────────────
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub btg-fondos-alb-${Environment}
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - Fn::ImportValue: !Sub btg-fondos-PublicSubnet1Id-${Environment}
+        - Fn::ImportValue: !Sub btg-fondos-PublicSubnet2Id-${Environment}
+      SecurityGroups:
+        - Fn::ImportValue: !Sub btg-fondos-AlbSgId-${Environment}
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ── Target Group ────────────────────────────────────────────────────────────
+  # Health check en /health (endpoint público del HealthController).
+  # NOTA: SecurityConfig debe tener .pathMatchers("/health").permitAll()
+  # Ver sección "Ajustes previos al despliegue" en AWS-DEPLOYMENT.md.
+  # Como alternativa temporal se aceptan 200 y 401 mientras se aplica el ajuste.
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub btg-fondos-tg-${Environment}
+      Port: 8080
+      Protocol: HTTP
+      VpcId:
+        Fn::ImportValue: !Sub btg-fondos-VpcId-${Environment}
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 10
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      # Aceptar 200 (ok) y 401 (JWT ausente) como señal de que el proceso vive.
+      # Cambiar a '200' después de aplicar el .permitAll() en SecurityConfig.
+      Matcher:
+        HttpCode: '200,401'
+
+  # ── HTTP Listener (port 80) ─────────────────────────────────────────────────
+
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # ── ECS Task Definition ─────────────────────────────────────────────────────
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub btg-fondos-${Environment}
+      Cpu: !Ref TaskCpu
+      Memory: !Ref TaskMemory
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: btg-fondos
+          # Imagen construida con el Dockerfile del repositorio y publicada en ECR
+          Image: !Sub
+            - '${EcrUri}:${ImageTag}'
+            - EcrUri:
+                Fn::ImportValue: !Sub btg-fondos-EcrRepositoryUri-${Environment}
+          Essential: true
+          PortMappings:
+            - ContainerPort: 8080
+              Protocol: tcp
+
+          # ── Variables de entorno (sin datos sensibles) ── ────────────────────
+          Environment:
+            - Name: SERVER_PORT
+              Value: '8080'
+            - Name: SPRING_PROFILES_ACTIVE
+              Value: !Ref Environment
+            # Construye la URL R2DBC usando el endpoint exportado por el Stack 3
+            - Name: SPRING_R2DBC_URL
+              Value: !Sub
+                - 'r2dbc:postgresql://${DBHost}:5432/btg_db'
+                - DBHost:
+                    Fn::ImportValue: !Sub btg-fondos-DBEndpoint-${Environment}
+            - Name: SPRING_R2DBC_USERNAME
+              Value: admin
+            # Inicializar schema sólo en el primer despliegue (ver docs)
+            - Name: SPRING_SQL_INIT_MODE
+              Value: never
+
+          # ── Secretos inyectados desde Secrets Manager ────────────────────────
+          # ECS recupera el valor y lo expone como variable de entorno al container.
+          # El valor NUNCA aparece en los logs de CloudFormation ni en el ARN.
+          Secrets:
+            # → SPRING_R2DBC_PASSWORD mapeado a spring.r2dbc.password
+            - Name: SPRING_R2DBC_PASSWORD
+              ValueFrom:
+                Fn::ImportValue: !Sub btg-fondos-DbPasswordSecretArn-${Environment}
+            # → JWT_SECRET mapeado a jwt.secret (Spring relaxed binding)
+            - Name: JWT_SECRET
+              ValueFrom:
+                Fn::ImportValue: !Sub btg-fondos-JwtSecretArn-${Environment}
+
+          # ── Logging → CloudWatch ─────────────────────────────────────────────
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref AppLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+          # Límites de recursos (protección contra runaway containers)
+          Ulimits:
+            - Name: nofile
+              SoftLimit: 65536
+              HardLimit: 65536
+
+  # ── ECS Service ─────────────────────────────────────────────────────────────
+
+  ECSService:
+    Type: AWS::ECS::Service
+    # El listener debe existir antes de registrar el servicio en el target group
+    DependsOn: HttpListener
+    Properties:
+      ServiceName: !Sub btg-fondos-service-${Environment}
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      # El tráfico entra por el ALB desde las subredes públicas,
+      # pero las tareas viven en subredes PRIVADAS (sin IP pública)
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets:
+            - Fn::ImportValue: !Sub btg-fondos-PrivateSubnet1Id-${Environment}
+            - Fn::ImportValue: !Sub btg-fondos-PrivateSubnet2Id-${Environment}
+          SecurityGroups:
+            - Fn::ImportValue: !Sub btg-fondos-EcsSgId-${Environment}
+      LoadBalancers:
+        - ContainerName: btg-fondos
+          ContainerPort: 8080
+          TargetGroupArn: !Ref TargetGroup
+      # Rolling update: garantiza al menos 1 tarea saludable durante el despliegue
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 100
+      # Tiempo de gracia para que Spring Boot arranque antes del primer health check
+      HealthCheckGracePeriodSeconds: 90
+
+# ──────────────────────────────────────────────────────────────────────────────
+Outputs:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  ClusterName:
+    Description: Nombre del clúster ECS
+    Value: !Ref ECSCluster
+    Export:
+      Name: !Sub btg-fondos-ClusterName-${Environment}
+
+  ServiceName:
+    Description: Nombre del servicio ECS
+    Value: !GetAtt ECSService.Name
+    Export:
+      Name: !Sub btg-fondos-ServiceName-${Environment}
+
+  LoadBalancerDns:
+    Description: DNS del Application Load Balancer
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+    Export:
+      Name: !Sub btg-fondos-AlbDns-${Environment}
+
+  ApiBaseUrl:
+    Description: URL base de la API REST (HTTP)
+    Value: !Sub 'http://${ApplicationLoadBalancer.DNSName}/api/fondos'

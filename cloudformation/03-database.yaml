@@ -1,0 +1,155 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  BTG Fondos – Stack 3/5: Base de datos RDS PostgreSQL 15.
+  Instancia en subredes privadas, cifrado en reposo, backups automáticos
+  y logs de PostgreSQL hacia CloudWatch.
+  Requiere que el Stack 1 (01-network) esté desplegado.
+
+# ──────────────────────────────────────────────────────────────────────────────
+Parameters:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+    Description: Entorno de despliegue
+
+  DBPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    MaxLength: 41
+    AllowedPattern: '[^\s@"\/]+'
+    Description: >
+      Contraseña maestra del usuario "admin" en RDS.
+      Mínimo 8 caracteres. No usar: espacios, @, ", /.
+    ConstraintDescription: 'Mínimo 8 caracteres. No usar: @ / " ni espacios.'
+
+  DBInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    AllowedValues:
+      - db.t3.micro    # dev / pruebas
+      - db.t3.small    # staging
+      - db.t3.medium   # prod pequeño
+      - db.r6g.large   # prod con mayor carga
+    Description: Tipo de instancia RDS
+
+  MultiAZ:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Activar Multi-AZ para alta disponibilidad (recomendado en prod).
+      Implica un costo adicional equivalente al doble de la instancia.
+
+  AllocatedStorageGB:
+    Type: Number
+    Default: 20
+    MinValue: 20
+    MaxValue: 500
+    Description: Almacenamiento inicial en GB (gp3, se puede ampliar sin downtime)
+
+# ──────────────────────────────────────────────────────────────────────────────
+Resources:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  # ── Subnet Group (usa las subredes privadas del Stack 1) ───────────────────
+
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub Subredes privadas para RDS BTG Fondos (${Environment})
+      SubnetIds:
+        - Fn::ImportValue: !Sub btg-fondos-PrivateSubnet1Id-${Environment}
+        - Fn::ImportValue: !Sub btg-fondos-PrivateSubnet2Id-${Environment}
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-db-subnet-group-${Environment}
+
+  # ── Parameter Group personalizado ──────────────────────────────────────────
+
+  DBParameterGroup:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: !Sub Configuración PostgreSQL 15 para BTG Fondos (${Environment})
+      Family: postgres15
+      Parameters:
+        # Loguear queries que tarden más de 1 segundo
+        log_min_duration_statement: '1000'
+        # Registrar todas las sentencias DDL + DML
+        log_statement: ddl
+        max_connections: '100'
+        shared_preload_libraries: pg_stat_statements
+
+  # ── Instancia RDS PostgreSQL 15 ────────────────────────────────────────────
+
+  RDSInstance:
+    Type: AWS::RDS::DBInstance
+    # Al eliminar el stack, crear un snapshot automático
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub btg-fondos-db-${Environment}
+      DBName: btg_db
+      DBInstanceClass: !Ref DBInstanceClass
+      Engine: postgres
+      EngineVersion: '15.5'
+      MasterUsername: admin
+      MasterUserPassword: !Ref DBPassword
+      AllocatedStorage: !Ref AllocatedStorageGB
+      StorageType: gp3
+      # Cifrado en reposo (OWASP A02 – Cryptographic Failures)
+      StorageEncrypted: true
+      MultiAZ: !Ref MultiAZ
+      # Sin acceso público: sólo alcanzable desde la VPC
+      PubliclyAccessible: false
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      DBParameterGroupName: !Ref DBParameterGroup
+      VPCSecurityGroups:
+        - Fn::ImportValue: !Sub btg-fondos-RdsSgId-${Environment}
+      # Backups automáticos: ventana a las 3 AM UTC
+      BackupRetentionPeriod: 7
+      PreferredBackupWindow: '03:00-04:00'
+      PreferredMaintenanceWindow: 'Mon:04:00-Mon:05:00'
+      # Enviar logs de PostgreSQL a CloudWatch
+      EnableCloudwatchLogsExports:
+        - postgresql
+      # Actualizaciones de versión menor automáticas
+      AutoMinorVersionUpgrade: true
+      # Habilitar en prod para evitar borrados accidentales
+      DeletionProtection: false
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-db-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+
+# ──────────────────────────────────────────────────────────────────────────────
+Outputs:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  DBEndpoint:
+    Description: Hostname de conexión a RDS (usado por ECS como variable de entorno)
+    Value: !GetAtt RDSInstance.Endpoint.Address
+    Export:
+      Name: !Sub btg-fondos-DBEndpoint-${Environment}
+
+  DBPort:
+    Description: Puerto PostgreSQL (5432)
+    Value: !GetAtt RDSInstance.Endpoint.Port
+    Export:
+      Name: !Sub btg-fondos-DBPort-${Environment}
+
+  DBName:
+    Description: Nombre de la base de datos
+    Value: btg_db
+    Export:
+      Name: !Sub btg-fondos-DBName-${Environment}
+
+  DBInstanceId:
+    Description: Identificador de la instancia RDS
+    Value: !Ref RDSInstance
+    Export:
+      Name: !Sub btg-fondos-DBInstanceId-${Environment}

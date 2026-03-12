@@ -1,0 +1,31 @@
+# Gradle outputs
+build/
+**/build/
+**/bin/
+.gradle/
+
+# Git
+.git/
+.gitignore
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Variables de entorno locales
+.env
+*.env
+
+# Documentación / archivos que no van en la imagen
+*.md
+cloudformation/
+AWS-DEPLOYMENT.md
+docker-compose.yml

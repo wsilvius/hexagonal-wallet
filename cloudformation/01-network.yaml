@@ -1,0 +1,288 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  BTG Fondos – Stack 1/5: Red.
+  Crea la VPC, subredes públicas (ALB) y privadas (ECS + RDS),
+  Internet Gateway, NAT Gateway y los tres Security Groups de base.
+  Este stack debe desplegarse PRIMERO; los demás dependen de sus exports.
+
+# ──────────────────────────────────────────────────────────────────────────────
+Parameters:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+    Description: Entorno de despliegue (dev / staging / prod)
+
+  VpcCidr:
+    Type: String
+    Default: '10.0.0.0/16'
+    AllowedPattern: '(\d{1,3}\.){3}\d{1,3}/\d{1,2}'
+    Description: CIDR block para la VPC
+
+# ──────────────────────────────────────────────────────────────────────────────
+Resources:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  # ── VPC ────────────────────────────────────────────────────────────────────
+
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-vpc-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ── Internet Gateway ────────────────────────────────────────────────────────
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-igw-${Environment}
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref VPC
+
+  # ── Subredes Públicas (Application Load Balancer) ───────────────────────────
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: '10.0.1.0/24'
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-public-1-${Environment}
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: '10.0.2.0/24'
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-public-2-${Environment}
+
+  # ── Subredes Privadas (ECS Fargate + RDS) ───────────────────────────────────
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: '10.0.10.0/24'
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-private-1-${Environment}
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: '10.0.11.0/24'
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-private-2-${Environment}
+
+  # ── NAT Gateway (salida a internet desde subredes privadas) ─────────────────
+
+  NatEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-nat-eip-${Environment}
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEIP.AllocationId
+      SubnetId: !Ref PublicSubnet1
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-nat-${Environment}
+
+  # ── Tablas de Rutas ─────────────────────────────────────────────────────────
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-public-rt-${Environment}
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: '0.0.0.0/0'
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet1
+
+  PublicSubnet2RouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet2
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-private-rt-${Environment}
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: '0.0.0.0/0'
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnet1RouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet1
+
+  PrivateSubnet2RouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet2
+
+  # ── Security Groups ─────────────────────────────────────────────────────────
+
+  # ALB: acepta tráfico HTTP/HTTPS desde internet
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub btg-fondos-alb-sg-${Environment}
+      GroupDescription: Trafico HTTP y HTTPS entrante al ALB desde internet
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: '0.0.0.0/0'
+          Description: HTTP público
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: '0.0.0.0/0'
+          Description: HTTPS público
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-alb-sg-${Environment}
+
+  # ECS: acepta tráfico en puerto 8080 únicamente desde el ALB
+  EcsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub btg-fondos-ecs-sg-${Environment}
+      GroupDescription: Trafico desde el ALB hacia contenedores ECS Fargate (8080)
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+          Description: Solo desde el ALB
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-ecs-sg-${Environment}
+
+  # RDS: acepta PostgreSQL únicamente desde las tareas ECS
+  RdsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub btg-fondos-rds-sg-${Environment}
+      GroupDescription: Trafico PostgreSQL desde ECS hacia RDS (5432)
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref EcsSecurityGroup
+          Description: Solo desde ECS Fargate
+      Tags:
+        - Key: Name
+          Value: !Sub btg-fondos-rds-sg-${Environment}
+
+# ──────────────────────────────────────────────────────────────────────────────
+Outputs:
+# ──────────────────────────────────────────────────────────────────────────────
+
+  VpcId:
+    Description: ID de la VPC
+    Value: !Ref VPC
+    Export:
+      Name: !Sub btg-fondos-VpcId-${Environment}
+
+  PublicSubnet1Id:
+    Description: Subred pública 1 – Zona A (para el ALB)
+    Value: !Ref PublicSubnet1
+    Export:
+      Name: !Sub btg-fondos-PublicSubnet1Id-${Environment}
+
+  PublicSubnet2Id:
+    Description: Subred pública 2 – Zona B (para el ALB)
+    Value: !Ref PublicSubnet2
+    Export:
+      Name: !Sub btg-fondos-PublicSubnet2Id-${Environment}
+
+  PrivateSubnet1Id:
+    Description: Subred privada 1 – Zona A (ECS + RDS)
+    Value: !Ref PrivateSubnet1
+    Export:
+      Name: !Sub btg-fondos-PrivateSubnet1Id-${Environment}
+
+  PrivateSubnet2Id:
+    Description: Subred privada 2 – Zona B (ECS + RDS)
+    Value: !Ref PrivateSubnet2
+    Export:
+      Name: !Sub btg-fondos-PrivateSubnet2Id-${Environment}
+
+  AlbSecurityGroupId:
+    Description: Security Group del ALB
+    Value: !Ref AlbSecurityGroup
+    Export:
+      Name: !Sub btg-fondos-AlbSgId-${Environment}
+
+  EcsSecurityGroupId:
+    Description: Security Group de las tareas ECS
+    Value: !Ref EcsSecurityGroup
+    Export:
+      Name: !Sub btg-fondos-EcsSgId-${Environment}
+
+  RdsSecurityGroupId:
+    Description: Security Group de la base de datos RDS
+    Value: !Ref RdsSecurityGroup
+    Export:
+      Name: !Sub btg-fondos-RdsSgId-${Environment}
